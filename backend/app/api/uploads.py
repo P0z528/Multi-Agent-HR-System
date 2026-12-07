@@ -2,19 +2,36 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from pathlib import Path
+
+import redis
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
+from app.api.deps import require_current_user
 from app.services import state_store, storage
+from app.services.cv_repository import CvRecord, RepositoryError, get_repository, validate_offer_id
 from app.worker.tasks import process_cv
 
-router = APIRouter(prefix="/uploads", tags=["uploads"])
+router = APIRouter(
+    prefix="/uploads",
+    tags=["uploads"],
+    dependencies=[Depends(require_current_user)],
+)
 MAX_FILES_PER_REQUEST = 20
 
 
 def enqueue_processing(file_id: str) -> str:
     """Wstawia CV do kolejki cv i zwraca identyfikator zadania Celery."""
-    state_store.write_progress(file_id, 0, "queued")
+    record = get_repository().get(file_id)
+    state_store.write_progress(
+        file_id,
+        offer_id=record.offer_id,
+        status="PENDING",
+        step="queued",
+        progress=0,
+        error=None,
+    )
     return process_cv.delay(file_id).id
 
 
@@ -23,56 +40,93 @@ async def upload_cvs(
     offer_id: str = Form(...),
     files: list[UploadFile] = File(...),
 ) -> dict:
-    """Przyjmuje wiele PDF/DOCX i przypisuje każdy plik do podanej oferty."""
+    """Przyjmuje wiele PDF/DOCX. Każdy plik jest oceniany osobno."""
     if not files or len(files) > MAX_FILES_PER_REQUEST:
         raise HTTPException(status_code=400, detail="W jednym żądaniu można wysłać od 1 do 20 plików.")
+    try:
+        validate_offer_id(offer_id)
+    except RepositoryError as exc:
+        raise HTTPException(status_code=400, detail=exc.message) from exc
 
-    items: list[dict[str, str]] = []
+    accepted: list[dict[str, str]] = []
+    rejected: list[dict[str, str]] = []
+    queue_failed = False
     for upload in files:
-        data = await upload.read()
+        label = _label(upload.filename)
         try:
-            record = storage.save_cv(offer_id, upload.filename or "", data)
-        except storage.StorageError as exc:
-            raise HTTPException(status_code=400, detail=exc.message) from exc
+            data = await _read_limited(upload)
+            stored = storage.save_bytes(label, data)
+            record = get_repository().add(
+                CvRecord(
+                    file_id=stored.file_id,
+                    offer_id=offer_id,
+                    original_name=stored.original_name,
+                    content_type=stored.content_type,
+                    size=stored.size,
+                )
+            )
+        except (storage.StorageError, RepositoryError) as exc:
+            rejected.append({"original_name": label, "error": exc.message})
+            continue
         try:
             task_id = enqueue_processing(record.file_id)
         except Exception as exc:
-            raise HTTPException(
-                status_code=503,
-                detail={"file_id": record.file_id, "error": "Kolejka jest niedostępna.", "reason": str(exc)},
-            ) from exc
-        items.append(
+            _drop_orphan(record.file_id)
+            queue_failed = True
+            rejected.append({"original_name": label, "error": f"Kolejka jest niedostępna. {exc}"})
+            continue
+        accepted.append(
             {
                 "file_id": record.file_id,
                 "offer_id": record.offer_id,
                 "task_id": task_id,
                 "original_name": record.original_name,
+                "status": "PENDING",
                 "step": "queued",
             }
         )
-    return {"offer_id": offer_id, "items": items}
+
+    payload = {"offer_id": offer_id, "accepted": accepted, "rejected": rejected}
+    if queue_failed and not accepted:
+        raise HTTPException(status_code=503, detail=payload)
+    if not accepted:
+        raise HTTPException(status_code=400, detail=payload)
+    return payload
+
+
+@router.get("/progress")
+def offer_progress(offer_id: str) -> dict:
+    """Zbiorczy postęp CV jednej oferty, żeby frontend nie odpytywał każdego pliku."""
+    records = _records_for_offer(offer_id)
+    items = [_progress_for(record) for record in records]
+    return {
+        "offer_id": offer_id,
+        "total": len(items),
+        "pending": sum(1 for item in items if item["status"] == "PENDING"),
+        "processing": sum(1 for item in items if item["status"] == "PROCESSING"),
+        "done": sum(1 for item in items if item["status"] == "DONE"),
+        "failed": sum(1 for item in items if item["status"] == "FAILED"),
+        "items": items,
+    }
 
 
 @router.get("")
 def list_uploads(offer_id: str) -> dict:
-    """Lista CV zapisanych dla jednej oferty."""
-    try:
-        records = storage.list_for_offer(offer_id)
-    except storage.StorageError as exc:
-        raise HTTPException(status_code=400, detail=exc.message) from exc
-    return {"offer_id": offer_id, "items": [record.to_dict() for record in records]}
+    """Lista CV oferty razem z trwałym statusem i żywym postępem, jeśli Redis go ma."""
+    records = _records_for_offer(offer_id)
+    return {"offer_id": offer_id, "items": [_progress_for(record) for record in records]}
 
 
 @router.get("/{file_id}/progress")
 def upload_progress(file_id: str) -> dict:
-    """Postęp zadania w tle: queued, stored, waiting_for_model, checking_model, ready_for_parsing."""
+    """Postęp jednego CV. Po wygaśnięciu klucza Redis wraca trwały status z repozytorium."""
     record = _existing(file_id)
     try:
         payload = state_store.read_progress(file_id)
-    except redis_error() as exc:
+    except redis.RedisError as exc:
         raise HTTPException(status_code=503, detail="Redis z postępem zadań jest niedostępny.") from exc
     if payload is None:
-        return {"file_id": record.file_id, "offer_id": record.offer_id, "progress": 0, "step": "queued"}
+        return _progress_from_record(record)
     return payload
 
 
@@ -88,11 +142,46 @@ def download_cv(file_id: str) -> FileResponse:
     return _file_response(file_id, "attachment")
 
 
-def _existing(file_id: str) -> storage.StoredCV:
+def _records_for_offer(offer_id: str) -> list[CvRecord]:
     try:
-        return storage.get_cv(file_id)
-    except storage.StorageError as exc:
+        return get_repository().list_for_offer(offer_id)
+    except RepositoryError as exc:
+        raise HTTPException(status_code=400, detail=exc.message) from exc
+
+
+def _existing(file_id: str) -> CvRecord:
+    try:
+        return get_repository().get(file_id)
+    except RepositoryError as exc:
         raise HTTPException(status_code=404, detail=exc.message) from exc
+
+
+def _progress_for(record: CvRecord) -> dict:
+    try:
+        live = state_store.read_progress(record.file_id)
+    except redis.RedisError:
+        live = None
+    if live is not None:
+        return live
+    return _progress_from_record(record)
+
+
+def _progress_from_record(record: CvRecord) -> dict:
+    progress = {"PENDING": 0, "PROCESSING": 0, "DONE": 100, "FAILED": 0}[record.status]
+    step = {
+        "PENDING": "queued",
+        "PROCESSING": "analyzing",
+        "DONE": "done",
+        "FAILED": "failed",
+    }[record.status]
+    return {
+        "file_id": record.file_id,
+        "offer_id": record.offer_id,
+        "status": record.status,
+        "step": step,
+        "progress": progress,
+        "error": record.error_message,
+    }
 
 
 def _file_response(file_id: str, disposition: str) -> FileResponse:
@@ -106,11 +195,31 @@ def _file_response(file_id: str, disposition: str) -> FileResponse:
         media_type=record.content_type,
         filename=record.original_name,
         content_disposition_type=disposition,
+        headers={"X-Content-Type-Options": "nosniff"},
     )
 
 
-def redis_error() -> type[Exception]:
-    """Wyjątki połączenia z Redisem, bez importu ich w sygnaturze endpointu."""
-    import redis
+async def _read_limited(upload: UploadFile) -> bytes:
+    limit = storage.max_bytes()
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(storage.CHUNK_SIZE)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise storage.StorageError("Plik przekracza dopuszczalny rozmiar.")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
-    return redis.RedisError
+
+def _drop_orphan(file_id: str) -> None:
+    storage.delete_cv(file_id)
+    get_repository().delete(file_id)
+
+
+def _label(filename: str | None) -> str:
+    raw = (filename or "").replace("\\", "/").replace("\x00", "")
+    base = Path(raw).name.strip()
+    return base or "plik"
