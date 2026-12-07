@@ -22,7 +22,7 @@ Dokument określa podział odpowiedzialności dla 5-osobowego zespołu realizuj�
   * Konfiguracja środowiska kontenerowego w Docker Compose spinającego 6 usług w odizolowanej sieci lokalnej: Frontend, Backend API, Worker Celery, PostgreSQL, Redis, Ollama (**WN-01**, **WN-02**).
   * Endpointy `multipart/form-data` do masowego wgrywania plików PDF/DOCX, przypisywania ich do konkretnych ofert pracy, bezpiecznego składowania w lokalnym systemie plików oraz pobierania/podglądu oryginalnego dokumentu CV (**WF-02**).
   * Konfiguracja kolejki asynchronicznej Celery + Redis do wsadowego przetwarzania CV w tle, raportowania postępu zadań oraz zarządzania obciążeniem lokalnego modelu LLM (**WF-09**, **WN-03**).
-  * Konfiguracja CI (GitHub Actions) do automatycznego uruchamiania testów przy Pull Requestach.
+  * Konfiguracja CI (GitHub Actions) do automatycznego uruchamiania testów przy każdym pushu na `dev` oraz przy PR do `main`.
 * **Zadania z harmonogramu (Gantt):** Etap 3 (Docker, PostgreSQL, Ollama - priorytet na start, aby odblokować zespół), Etap 5 (Upload/podgląd CV i Celery), Etap 11 (integracja całości), Etap 12 (testy integracyjne).
 * **Dokumentacja i zarządzanie:** Instrukcja uruchomienia aplikacji, opis struktury i roli Redisa (broker i backend wyników Celery, cache odpowiedzi GitHub API - układ kluczy i TTL) oraz lokalnego storage'u plików, opis architektury kontenerowej, docstrings w kodzie oraz prowadzenie tablicy zadań w GitHub Projects.
 
@@ -90,7 +90,7 @@ Plan jest rozpisany tygodniowo i zgodny z datami etapów z diagramu Gantta (rys.
 | **T2** 07.12 - 13.12 | (4) Modele SQLAlchemy (w tym tabele CV i analiz), migracje Alembic, JWT + bcrypt | (3) Pliki `Dockerfile`, komplet 6 usług w Compose, `.env.example` | Prototyp ekstraktora PyMuPDF/python-docx z walidacją plików | Wrapper Ollama (model z `.env`), porównanie 2-3 modeli na testowych CV | Layout, routing, klient API na mockach zgodnych z kontraktem |
 | **T3** 14.12 - 20.12 | (4) CRUD ofert ze statusem + testy jednostkowe | (5) Endpoint uploadu `multipart/form-data`, przypisanie do oferty, storage plików, start konfiguracji Celery | (6) Start agenta parsingowego (LangChain + Pydantic) | Szkielet `StateGraph` z zaślepkami agentów, obsługa wyjątków i `retry` | Komponenty bazowe (formularze, tabela, powiadomienia) na mockach |
 | **T4** 21.12 - 27.12 *(Święta)* | Endpointy listy kandydatów: filtry, sortowanie, statusy | (5) Zadanie Celery uruchamiające analizę, status/postęp paczki CV, limit współbieżności | (6) Agent parsingowy: testy na zbiorze CV | Prompty i schemat wyniku agenta dopasowującego (tempo świąteczne) | (9) Ekran logowania i formularze ofert podpięte pod API |
-| **T5** 28.12 - 03.01 *(Sylwester)* | Endpoint szczegółów raportu i statusu analizy z komunikatem błędu | CI w GitHub Actions (lint + testy przy każdym PR) | (6) Koniec agenta parsingowego; (7) klient `httpx` + cache w Redisie | Prompty agenta raportującego (tempo świąteczne) | (9) Upload CV z wyborem oferty i paskiem postępu |
+| **T5** 28.12 - 03.01 *(Sylwester)* | Endpoint szczegółów raportu i statusu analizy z komunikatem błędu | CI w GitHub Actions (lint + testy przy każdym pushu na `dev`) | (6) Koniec agenta parsingowego; (7) klient `httpx` + cache w Redisie | Prompty agenta raportującego (tempo świąteczne) | (9) Upload CV z wyborem oferty i paskiem postępu |
 | **T6** 04.01 - 10.01 | (10) API pod tabelę: paginacja, dopracowanie filtrów, testy | Endpoint pobierania/podglądu oryginalnego CV, wsparcie przy podpięciu grafu do workera | (7) Agent weryfikacyjny: porównanie GitHub vs CV, obsługa braku profilu i limitów | (8) Agent dopasowujący i agent raportujący w grafie | (10) Tabela kandydatów TanStack: sortowanie, filtry, zmiana statusu |
 | **T7** 11.01 - 17.01 | Testy jednostkowe API, ERD + opis ORM | (11) Integracja: upload → Celery → graf → zapis raportu w bazie | (11) Strojenie promptów ekstrakcji na realnych CV | (8) Domknięcie grafu 4 agentów; (11) podpięcie grafu pod Celery | (10) Widok raportu (CV vs GitHub) i podgląd oryginalnego CV |
 | **T8** 18.01 - 24.01 | (12) Testy endpointów, poprawki błędów | (11/12) Testy e2e, poprawki konfiguracji, instrukcja uruchomienia | (12) Testy jednostkowe z mockami plików i GitHub API | (11/12) Strojenie LLM, testy grafu z zamockowanym LLM | (12) Obsługa błędów w UI, poprawki UI/UX |
@@ -128,20 +128,20 @@ Plan jest rozpisany tygodniowo i zgodny z datami etapów z diagramu Gantta (rys.
 
 Aby spełnić wymóg systematycznej pracy, aktywnego udziału wszystkich członków zespołu oraz profesjonalnego zarządzania cyklem życia projektu:
 
-1. **Struktura gałęzi (Branching Strategy):**
-   * `main` - wyłącznie stabilne, przetestowane wersje (kamienie milowe / oddanie). Zablokowane bezpośrednie pushe.
-   * `dev` - główna gałąź integracyjna.
-   * Gałęzie zadaniowe - tworzone od `dev` dla każdego zadania, np. `feat/wf01-offers-crud`, `feat/agent-github-verify`, `fix/pdf-corrupted-file`.
+1. **Struktura gałęzi (tylko 2 gałęzie: `dev` i `main`):**
+   * `dev` - jedyna gałąź robocza. Wszyscy pracują i pushują bezpośrednio na `dev` (nie tworzymy osobnych branchy `feat/...`).
+   * `main` - wyłącznie stabilna, gotowa wersja projektu (kamienie milowe / finał na oddanie), aktualizowana przez merge `dev` → `main`. Bezpośrednie pushe na `main` są zablokowane.
+   * **Ochrona przed konfliktami na `dev`:** zawsze `git pull --rebase origin dev` przed rozpoczęciem pracy i przed każdym pushem, absolutny zakaz `git push --force`, każdy edytuje wyłącznie swoje katalogi, a zmiany w plikach wspólnych (`main.py`, `requirements.txt`, `docker-compose.yml`, `.env.example`, `schemas.py`) uzgadniamy wcześniej na Discordzie.
 2. **Zarządzanie zadaniami (GitHub Projects):**
    * Tablica z kolumnami: `To Do`, `In Progress`, `In Review`, `Done`.
    * Etapy 2-13 z diagramu Gantta rozbite na mniejsze *Issues* przypisane do konkretnych osób.
-   * Każdy Pull Request powiązany z konkretnym zadaniem (np. `Closes #12` w opisie PR).
+   * Commity na `dev` odwołują się do numeru zadania (np. `(#12)`), a po wykonaniu przenosimy Issue do `Done`.
 3. **Kontrakt danych w 1. tygodniu (równoległy start, kamień milowy M1):**
    * Osoby 1, 3, 4 i 5 ustalają do 04.12 formaty JSON (kontrakt REST API, schemat danych wyekstrahowanych z CV oraz schematy Pydantic dla agentów).
    * Dzięki temu agenty są pisane i testowane na lokalnych plikach bez czekania na Celery, a frontend powstaje na zamockowanych danych bez czekania na gotowy backend.
-4. **Częste commity i Code Review:**
-   * Małe, regularne commity (2-3 razy w tygodniu) z jasnymi komunikatami zamiast jednego dużego commita przed terminem.
-   * Wzajemne Code Review przed mergem do `dev` (np. Backend <-> Infra, AI 1 <-> AI 2, Frontend <-> Backend).
+4. **Częste commity i przegląd zmian:**
+   * Małe, regularne commity na `dev` (2-3 razy w tygodniu) z jasnymi komunikatami zamiast jednego dużego commita przed terminem; przed pushem uruchamiamy lokalnie testy.
+   * Wzajemny przegląd commitów na `dev` oraz wspólna akceptacja PR `dev` → `main` przed oddaniem (Backend <-> Infra, AI 1 <-> AI 2, Frontend <-> Backend).
 5. **Dokumentacja kodu źródłowego (wymóg na ocenę 4.0/5.0):**
    * Każda osoba dokumentuje swoje moduły na bieżąco: docstrings w Pythonie (modele, serwisy, agenty), opisy endpointów w FastAPI (Swagger/OpenAPI) oraz komentarze TSDoc w kluczowych komponentach React/TypeScript.
 
