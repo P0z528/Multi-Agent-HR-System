@@ -8,9 +8,11 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hr}
       POSTGRES_DB: ${POSTGRES_DB:-hr_assistant}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    networks:
+      - hr_net
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
@@ -20,55 +22,109 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
+    networks:
+      - hr_net
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
 
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - hr_net
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  ollama-pull:
+    image: curlimages/curl:8.11.1
+    profiles: ["models"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
+    networks:
+      - hr_net
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - 'curl -sfS http://ollama:11434/api/pull -H "Content-Type: application/json" -d "{\"name\":\"$${OLLAMA_MODEL}\",\"stream\":false}"'
+
   backend:
     build:
       context: ./backend
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://hr:hr@postgres:5432/hr_assistant}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
       CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://redis:6379/1}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      REDIS_PROGRESS_URL: ${REDIS_PROGRESS_URL:-redis://redis:6379/1}
+      REDIS_CACHE_URL: ${REDIS_CACHE_URL:-redis://redis:6379/2}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      UPLOAD_DIR: /data/uploads
+      UPLOAD_MAX_BYTES: ${UPLOAD_MAX_BYTES:-10485760}
+      LLM_MAX_CONCURRENCY: ${LLM_MAX_CONCURRENCY:-1}
+    volumes:
+      - uploads:/data/uploads
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+    networks:
+      - hr_net
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      ollama:
+        condition: service_started
 
   worker:
     build:
       context: ./backend
-    command: celery -A app.worker.celery_app worker --loglevel=info
+    command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=1
     environment:
       CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/0}
       CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND:-redis://redis:6379/1}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      REDIS_PROGRESS_URL: ${REDIS_PROGRESS_URL:-redis://redis:6379/1}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      UPLOAD_DIR: /data/uploads
+      LLM_MAX_CONCURRENCY: ${LLM_MAX_CONCURRENCY:-1}
+    volumes:
+      - uploads:/data/uploads
+    networks:
+      - hr_net
     depends_on:
       redis:
         condition: service_healthy
+      ollama:
+        condition: service_started
 
   frontend:
     build:
       context: ./frontend
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
+    networks:
+      - hr_net
     depends_on:
       - backend
 
+networks:
+  hr_net:
+    name: hr_assistant_net
+    driver: bridge
+
 volumes:
   postgres_data:
+  ollama_data:
+  uploads:

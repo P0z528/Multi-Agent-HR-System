@@ -6,11 +6,17 @@ on:
     branches: [dev]
 
 jobs:
-  compose:
+  tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Validate Docker Compose
         run: docker compose config --quiet
-      - name: Check Python sources
-        run: python -m compileall -q backend/app
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: pip install -r backend/requirements-dev.txt
+      - name: Run tests
+        working-directory: backend
+        run: python -m pytest -q

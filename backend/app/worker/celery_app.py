@@ -1,3 +1,5 @@
+"""Worker Celery. Kolejka cv przerabia wgrane CV pojedynczo, żeby nie zalać lokalnego modelu."""
+
 import os
 
 from celery import Celery
@@ -10,4 +12,6 @@ celery_app = Celery(
 celery_app.conf.update(
     task_default_queue="cv",
     include=["app.worker.tasks"],
+    worker_prefetch_multiplier=1,
+    task_acks_late=True,
 )
