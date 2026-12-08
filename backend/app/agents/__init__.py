@@ -1,5 +1,6 @@
 """Pakiet modułów wieloagentowej analizy CV (LangChain + LangGraph)."""
 
+from app.agents.llm import get_chat_model, get_structured_model
 from app.agents.schemas import (
     AnalysisGraphOutput,
     CandidateReportPayload,
@@ -20,4 +21,6 @@ __all__ = [
     "MatchingResult",
     "OfferContext",
     "ParsedCV",
+    "get_chat_model",
+    "get_structured_model",
 ]

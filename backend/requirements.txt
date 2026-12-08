@@ -4,3 +4,6 @@ httpx==0.28.1
 celery==5.4.0
 redis==5.2.1
 python-multipart==0.0.20
+langchain==1.5.2
+langchain-ollama==1.2.0
+langgraph==1.2.25

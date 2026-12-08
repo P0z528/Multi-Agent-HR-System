@@ -29,22 +29,22 @@ Dokument określa podział odpowiedzialności dla 5-osobowego zespołu realizuj�
 ### Kacper Popowicz: Ekstrakcja CV i Weryfikacja GitHub (Agent 1 + Agent 2)
 * **Katalogi w repozytorium:** `backend/app/services/extractor.py`, `backend/app/services/github.py`, `backend/app/agents/parsing_agent.py`, `backend/app/agents/verification_agent.py`
 * **Zakres programistyczny:**
-  * Niskopoziomowy odczyt tekstu z plików PDF (`PyMuPDF`) i DOCX (`python-docx`) wraz ze wstępną walidacją i obsługą uszkodzonych plików (**WN-04**, **WN-09**).
-  * **Agent parsingowy** (LangChain + Pydantic): ekstrakcja ustrukturyzowanych danych z CV (dane kontaktowe, edukacja, doświadczenie, umiejętności, link do GitHuba - **WF-03**).
+  * Niskopoziomowy odczyt tekstu z plików PDF (`PyMuPDF`) i DOCX (`python-docx`) wraz ze wstępną walidacją, obsługą uszkodzonych plików oraz wykrywaniem skanowanych PDF bez warstwy tekstowej (czytelny błąd `ExtractionError`, bez ciężkiego OCR w MVP - **WN-04**, **WN-09**).
+  * **Agent parsingowy** (LangChain + Pydantic): ekstrakcja ustrukturyzowanych danych z CV przy użyciu wspólnego modelu Ollama (dane kontaktowe, edukacja, doświadczenie, umiejętności, link do GitHuba - **WF-03**).
   * Asynchroniczny klient `httpx` do komunikacji z publicznym GitHub REST API (wyłącznie zapytania `GET` o publiczne dane - **WN-02**, **WN-09**) z cache'owaniem odpowiedzi w Redisie (TTL), co ogranicza ryzyko przekroczenia limitów API.
-  * **Agent weryfikacyjny**: pobieranie statystyk (commity, języki programowania, gwiazdki), konfrontacja z deklaracjami w CV oraz bezpieczna obsługa braku profilu lub przekroczenia limitów API bez przerywania analizy (**WF-04**, **WN-04**).
+  * **Agent weryfikacyjny**: pobieranie statystyk (commity, języki programowania, gwiazdki) i programistyczna konfrontacja z deklaracjami w CV w czystym Pythonie (bez zbędnych wywołań LLM, zero halucynacji) oraz bezpieczna obsługa braku profilu lub przekroczenia limitów API bez przerywania analizy (**WF-04**, **WN-04**).
   * Przygotowanie testowego zbioru CV (PDF/DOCX, w tym pliki uszkodzone i CV bez linku do GitHuba), wykorzystywanego przez cały zespół do testów agentów.
 * **Zadania z harmonogramu (Gantt):** Etap 2 (schemat danych wyekstrahowanych z CV + zbiór testowych CV), Etap 6 (Agent parsingowy), Etap 7 (Agent weryfikacyjny), Etap 11 (strojenie promptów ekstrakcji), Etap 12 (testy jednostkowe z mockami plików i GitHub API).
 * **Dokumentacja:** Dokumentacja kodu modułów ekstrakcji/integracji (docstrings) oraz ewentualna aktualizacja diagramu przypadków użycia (Use Case).
 
 ### Mateusz Pociecha: Orkiestracja Wieloagentowa i Ocena (LangGraph + Agent 3 + Agent 4)
-* **Katalogi w repozytorium:** `backend/app/agents/graph.py`, `backend/app/agents/schemas.py`, `backend/app/agents/matching_agent.py`, `backend/app/agents/reporting_agent.py`
+* **Katalogi w repozytorium:** `backend/app/agents/graph.py`, `backend/app/agents/schemas.py`, `backend/app/agents/llm.py`, `backend/app/agents/matching_agent.py`, `backend/app/agents/reporting_agent.py`
 * **Zakres programistyczny:**
-  * Wrapper komunikacyjny dla lokalnego serwera Ollama gwarantujący przetwarzanie bez zewnętrznych API i pozwalający na łatwą podmianę modelu w konfiguracji (np. Llama 3.1, Qwen 2.5, Mistral - **WN-02**, **WN-05**).
+  * Wrapper komunikacyjny dla lokalnego serwera Ollama (`llm.py`) obsługujący **jeden wspólny model LLM dla wszystkich agentów**, konfigurowany wyłącznie przez zmienne środowiskowe w `.env` (`OLLAMA_MODEL`, `OLLAMA_BASE_URL`, `OLLAMA_NUM_CTX`) z wymuszaniem ścisłego schematu JSON (**WN-02**, **WN-05**).
   * Definicja wspólnych schematów Pydantic dla współdzielonego stanu grafu (**WN-07**, **WN-08**).
-  * Budowa grafu stanów (`StateGraph`) w LangGraph łączącego wszystkie 4 agenty z obsługą wyjątków, zapisem komunikatów błędów i mechanizmem ponawiania prób (`retry`) przy błędach parsowania JSON (**WF-08**, **WN-04**).
-  * **Agent dopasowujący**: wyliczanie procentowego *matching score*, identyfikacja braków i nadmiarów kompetencji z uwzględnieniem prognozowanego wynagrodzenia (**WF-05**).
-  * **Agent raportujący**: synteza wyników wszystkich agentów w czytelny raport z mocnymi i słabymi stronami kandydata (**WF-06**).
+  * Budowa grafu stanów (`StateGraph`) w LangGraph łączącego sekwencyjnie wszystkie 4 agenty (bez równoległego przeciążania lokalnego LLM) z obsługą wyjątków, zapisem komunikatów błędów i mechanizmem ponawiania prób (`retry`) przy błędach parsowania JSON (**WF-08**, **WN-04**).
+  * **Agent dopasowujący**: deterministyczne wyliczanie procentowego *matching score* (0-100) oraz podział kompetencji na dopasowane, brakujące i nadmiarowe w kodzie Pythona na podstawie jawnych wag (umiejętności + potwierdzenie GitHub, doświadczenie, prognozowane wynagrodzenie), a następnie generowanie przez LLM opisowego uzasadnienia bez możliwości zmiany obliczonego wyniku (**WF-05**, **WN-07**).
+  * **Agent raportujący**: synteza wyników wszystkich agentów w czytelny, ustrukturyzowany raport z mocnymi i słabymi stronami kandydata, rekomendacją oraz wyraźnym rozdzieleniem danych zadeklarowanych w CV od zweryfikowanych na GitHubie (**WF-06**, **WN-07**).
 * **Zadania z harmonogramu (Gantt):** Etap 2 (wspólne schematy Pydantic dla agentów), Etap 8 (Agenty dopasowujący i raportujący + graf), Etap 11 (podpięcie grafu pod Celery i strojenie LLM), Etap 12 (testy grafu z zamockowanym LLM), Etap 13 (złożenie dokumentacji i prezentacji).
 * **Dokumentacja:** Opis architektury wieloagentowej i ogólnej architektury systemu, diagram sekwencji UML (przepływ analizy CV), dobór i testy lokalnych modeli w Ollamie, docstrings w kodzie agentów oraz złożenie finalnej dokumentacji i prezentacji.
 
@@ -149,7 +149,11 @@ Aby spełnić wymóg systematycznej pracy, aktywnego udziału wszystkich członk
 
 ## 4. Uwagi techniczne i redakcyjne
 
-* **Dobór lokalnego modelu dla Ollamy:** Na czas developmentu warto ustalić jeden lekki model w kwantyzacji Q4 (np. `qwen2.5:7b` lub `llama3.1:8b`), który uruchomi się sprawnie na komputerach wszystkich członków zespołu. Nazwa modelu powinna być konfigurowana wyłącznie przez zmienną środowiskową w pliku `.env`.
+* **Jeden wspólny lokalny model dla Ollamy:** Wszyscy agenci korzystają z jednego modelu Q4 uruchamianego przez Ollamę. Po benchmarku 4 modeli (`qwen2.5:7b`, `llama3.1:8b`, `mistral:7b`, `qwen2.5:3b`) zatwierdzono **`qwen2.5:7b`** (4.43 GB VRAM, najlepsza jakość ekstrakcji PL/EN) z lekkim zapasem **`qwen2.5:3b`** (2.01 GB VRAM) dla słabszych maszyn. Model, adres i rozmiar kontekstu (`OLLAMA_NUM_CTX=4096`) są konfigurowane wyłącznie przez `.env`.
+* **Bezpieczeństwo danych osobowych i wydajność (RODO / WN-01, WN-03):**
+  * W logach backendu i workera Celery zapisujemy wyłącznie identyfikatory (`file_id`, `offer_id`), statusy i czasy wykonania - **nigdy treści CV ani danych osobowych kandydatów (PII)**.
+  * Dostęp do wszystkich endpointów CV (w tym podglądu/pobierania plików) jest chroniony tokenem JWT, a usunięcie dokumentu lub oferty usuwa powiązane pliki z dysku.
+  * Obciążenie lokalnego modelu kontroluje kolejka Celery (`worker_prefetch_multiplier=1`, `--concurrency=${LLM_MAX_CONCURRENCY:-1}`) oraz atomowy semafor w Redisie (`llm:active`).
 * **Poprawki w dokumentacji końcowej (pod ocenę 5.0):**
   * Usunąć zduplikowane akapity na stronach 7-8 obecnej specyfikacji (sekcje 3.1/3.2 - powtórzone opisy Frontendu, Bezpieczeństwa oraz wymagań WF-01 do WF-06).
   * Zaznaczyć na diagramie Gantta zadania kluczowe (ścieżkę krytyczną z punktu 2.4) oraz kamienie milowe z punktu 2.3.

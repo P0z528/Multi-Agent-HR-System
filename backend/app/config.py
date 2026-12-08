@@ -17,6 +17,16 @@ def ollama_model() -> str:
     return os.getenv("OLLAMA_MODEL", "qwen2.5:7b")
 
 
+def ollama_num_ctx() -> int:
+    """Rozmiar okna kontekstu LLM (domyślnie 4096 pod karty 8 GB VRAM i 16 GB RAM)."""
+    return int(os.getenv("OLLAMA_NUM_CTX", "4096"))
+
+
+def ollama_timeout_seconds() -> float:
+    """Timeout pojedynczego wywołania lokalnego serwera Ollama w sekundach."""
+    return float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "120"))
+
+
 def cors_origins() -> list[str]:
     """Originy frontendu dopuszczone do API."""
     raw = os.getenv("CORS_ORIGINS", _DEFAULT_ORIGINS)
