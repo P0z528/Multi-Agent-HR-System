@@ -31,3 +31,8 @@ def cors_origins() -> list[str]:
     """Originy frontendu dopuszczone do API."""
     raw = os.getenv("CORS_ORIGINS", _DEFAULT_ORIGINS)
     return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def database_url() -> str:
+    """Adres połączenia z bazą danych PostgreSQL (sterownik psycopg v3)."""
+    return os.getenv("DATABASE_URL", "postgresql+psycopg://hr:hr@postgres:5432/hr_assistant",)
