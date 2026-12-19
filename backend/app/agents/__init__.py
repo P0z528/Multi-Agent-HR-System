@@ -9,6 +9,12 @@ from app.agents.graph import (
     run_cv_analysis_graph,
 )
 from app.agents.llm import get_chat_model, get_structured_model
+from app.agents.matching_agent import (
+    MatchingBreakdown,
+    compute_matching_breakdown,
+    normalize_skill,
+    run_matching_agent,
+)
 from app.agents.schemas import (
     AnalysisGraphOutput,
     CandidateReportPayload,
@@ -30,11 +36,15 @@ __all__ = [
     "ExperienceItem",
     "GitHubVerification",
     "JsonOutputRetryExhaustedError",
+    "MatchingBreakdown",
     "MatchingResult",
     "OfferContext",
     "ParsedCV",
     "build_analysis_graph",
+    "compute_matching_breakdown",
     "get_chat_model",
     "get_structured_model",
+    "normalize_skill",
     "run_cv_analysis_graph",
+    "run_matching_agent",
 ]

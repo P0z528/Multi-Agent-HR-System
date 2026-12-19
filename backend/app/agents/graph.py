@@ -28,6 +28,7 @@ from langchain_core.exceptions import OutputParserException
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, ValidationError
 
+from app.agents.matching_agent import run_matching_agent
 from app.agents.schemas import (
     AnalysisGraphOutput,
     CandidateReportPayload,
@@ -161,46 +162,6 @@ def _stub_verify_github(parsed_cv: ParsedCV) -> GitHubVerification:
     )
 
 
-def _stub_match_candidate(
-    offer: OfferContext,
-    parsed_cv: ParsedCV,
-    github_verification: GitHubVerification,
-) -> MatchingResult:
-    """Zaślepka Agenta 3 (dopasowującego) wyliczająca wstępne dopasowanie."""
-    candidate_skills = {skill.strip().lower(): skill for skill in parsed_cv.skills if skill.strip()}
-    required_normalized = {
-        skill.strip().lower(): skill for skill in offer.required_skills if skill.strip()
-    }
-
-    matched = [
-        label for key, label in required_normalized.items() if key in candidate_skills
-    ]
-    missing = [
-        label for key, label in required_normalized.items() if key not in candidate_skills
-    ]
-    extra = [
-        label for key, label in candidate_skills.items() if key not in required_normalized
-    ]
-
-    if required_normalized:
-        score = round((len(matched) / len(required_normalized)) * 100)
-    else:
-        score = 50
-
-    return MatchingResult(
-        matching_score=max(0, min(100, score)),
-        matched_skills=matched,
-        missing_skills=missing,
-        extra_skills=extra,
-        experience_fit="Ocena wstępna wygenerowana przez zaślepkę Agenta 3.",
-        salary_fit="Brak pełnych danych finansowych (zaślepka Agenta 3).",
-        matching_rationale=(
-            f"Wstępne dopasowanie (zaślepka Agenta 3), status GitHub: "
-            f"{github_verification.status}."
-        ),
-    )
-
-
 def _stub_build_report(
     offer: OfferContext,
     parsed_cv: ParsedCV,
@@ -250,7 +211,7 @@ class AgentHandlers:
     match_candidate: Callable[
         [OfferContext, ParsedCV, GitHubVerification],
         MatchingResult,
-    ] = _stub_match_candidate
+    ] = run_matching_agent
     build_report: Callable[
         [OfferContext, ParsedCV, GitHubVerification, MatchingResult],
         CandidateReportPayload,

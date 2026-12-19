@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from langchain_core.exceptions import OutputParserException
+from langchain_core.runnables import RunnableLambda
 
 from app.agents.graph import (
     AgentHandlers,
@@ -67,11 +68,21 @@ def test_graph_topology_contains_four_agent_nodes():
     assert agent_nodes == {"parsing", "verification", "matching", "reporting"}
 
 
-def test_run_cv_analysis_graph_with_default_stubs_and_github_profile(
+def test_run_cv_analysis_graph_with_default_handlers_and_mocked_llm(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setenv("OLLAMA_MODEL", "qwen2.5:7b")
+    monkeypatch.setattr(
+        "app.agents.matching_agent.get_structured_model",
+        lambda *_args, **_kwargs: RunnableLambda(
+            lambda _msgs: {
+                "experience_fit": "Doświadczenie 3 lata odpowiada poziomowi MID.",
+                "salary_fit": "Brak oczekiwań finansowych w CV do porównania z widełkami.",
+                "matching_rationale": "Kandydat spełnia 3 z 4 wymagań oferty.",
+            }
+        ),
+    )
     cv_file = tmp_path / "cv_with_github.txt"
     cv_file.write_text(
         "Jan Kowalski\nGitHub: https://github.com/jankowalski-dev\nPython FastAPI Docker",
@@ -85,7 +96,10 @@ def test_run_cv_analysis_graph_with_default_stubs_and_github_profile(
     assert output.parsed_cv.github_username == "jankowalski-dev"
     assert output.github_verification.status == "VERIFIED"
     assert output.github_verification.username == "jankowalski-dev"
+    assert output.matching_result.matched_skills == ["Python", "FastAPI", "Docker"]
+    assert output.matching_result.missing_skills == ["PostgreSQL"]
     assert 0 <= output.matching_result.matching_score <= 100
+    assert "MID" in output.matching_result.experience_fit
     assert output.report_summary.recommendation in {"INVITE", "CONSIDER", "REJECT"}
 
 
