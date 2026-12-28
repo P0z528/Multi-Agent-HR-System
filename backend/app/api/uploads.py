@@ -10,7 +10,13 @@ from fastapi.responses import FileResponse
 
 from app.api.deps import require_current_user
 from app.services import state_store, storage
-from app.services.cv_repository import CvRecord, RepositoryError, get_repository, validate_offer_id
+from app.services.cv_repository import (
+    CvRecord,
+    OfferNotFoundError,
+    RepositoryError,
+    get_repository,
+    validate_offer_id,
+)
 from app.worker.tasks import process_cv
 
 router = APIRouter(
@@ -45,6 +51,9 @@ async def upload_cvs(
         raise HTTPException(status_code=400, detail="W jednym żądaniu można wysłać od 1 do 20 plików.")
     try:
         validate_offer_id(offer_id)
+        get_repository().ensure_offer(offer_id)
+    except OfferNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=exc.message) from exc
     except RepositoryError as exc:
         raise HTTPException(status_code=400, detail=exc.message) from exc
 

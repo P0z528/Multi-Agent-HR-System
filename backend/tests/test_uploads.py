@@ -7,8 +7,7 @@ from fastapi.testclient import TestClient
 from app.api import uploads as uploads_module
 from app.main import app
 from app.services import state_store, storage
-
-AUTH = {"Authorization": "Bearer test-token"}
+from tests.conftest import auth_headers
 
 
 def _docx() -> bytes:
@@ -42,7 +41,7 @@ def test_upload_preview_and_download(tmp_path, monkeypatch):
             ("files", ("a.pdf", b"%PDF-1.4\nalfa", "application/pdf")),
             ("files", ("b.docx", _docx(), "application/octet-stream")),
         ],
-        headers=AUTH,
+        headers=auth_headers(),
     )
 
     assert response.status_code == 200
@@ -52,9 +51,9 @@ def test_upload_preview_and_download(tmp_path, monkeypatch):
     assert body["rejected"] == []
     file_id = body["accepted"][0]["file_id"]
 
-    preview = client.get(f"/uploads/{file_id}/preview", headers=AUTH)
-    download = client.get(f"/uploads/{file_id}", headers=AUTH)
-    listed = client.get("/uploads", params={"offer_id": "oferta-1"}, headers=AUTH)
+    preview = client.get(f"/uploads/{file_id}/preview", headers=auth_headers())
+    download = client.get(f"/uploads/{file_id}", headers=auth_headers())
+    listed = client.get("/uploads", params={"offer_id": "oferta-1"}, headers=auth_headers())
 
     assert preview.status_code == 200
     assert preview.headers["x-content-type-options"] == "nosniff"
@@ -70,7 +69,7 @@ def test_upload_rejects_unknown_extension(tmp_path, monkeypatch):
         "/uploads",
         data={"offer_id": "oferta-1"},
         files=[("files", ("notatka.txt", b"tekst", "text/plain"))],
-        headers=AUTH,
+        headers=auth_headers(),
     )
     assert response.status_code == 400
 
@@ -78,7 +77,7 @@ def test_upload_rejects_unknown_extension(tmp_path, monkeypatch):
 def test_more_than_twenty_files_is_rejected(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
     files = [("files", (f"{index}.pdf", b"%PDF-1.4", "application/pdf")) for index in range(21)]
-    response = client.post("/uploads", data={"offer_id": "oferta-1"}, files=files, headers=AUTH)
+    response = client.post("/uploads", data={"offer_id": "oferta-1"}, files=files, headers=auth_headers())
     assert response.status_code == 400
 
 
@@ -89,7 +88,7 @@ def test_http_upload_respects_size_limit(tmp_path, monkeypatch):
         "/uploads",
         data={"offer_id": "oferta-1"},
         files=[("files", ("cv.pdf", b"%PDF-1.4 too long", "application/pdf"))],
-        headers=AUTH,
+        headers=auth_headers(),
     )
     assert response.status_code == 400
     assert not list((tmp_path / "files").glob("*")) if (tmp_path / "files").exists() else True
@@ -104,7 +103,7 @@ def test_zip_pretending_to_be_docx_is_rejected(tmp_path, monkeypatch):
         "/uploads",
         data={"offer_id": "oferta-1"},
         files=[("files", ("cv.docx", buffer.getvalue(), "application/octet-stream"))],
-        headers=AUTH,
+        headers=auth_headers(),
     )
     assert response.status_code == 400
 
@@ -118,7 +117,7 @@ def test_mixed_batch_keeps_only_valid_files(tmp_path, monkeypatch):
             ("files", ("cv.pdf", b"%PDF-1.4\nok", "application/pdf")),
             ("files", ("notatka.txt", b"zle", "text/plain")),
         ],
-        headers=AUTH,
+        headers=auth_headers(),
     )
     assert response.status_code == 200
     body = response.json()
@@ -136,7 +135,7 @@ def test_queue_outage_removes_the_file(tmp_path, monkeypatch):
         "/uploads",
         data={"offer_id": "oferta-1"},
         files=[("files", ("cv.pdf", b"%PDF-1.4\n", "application/pdf"))],
-        headers=AUTH,
+        headers=auth_headers(),
     )
     assert response.status_code == 503
     assert not (tmp_path / "files").exists() or list((tmp_path / "files").iterdir()) == []
@@ -145,14 +144,14 @@ def test_queue_outage_removes_the_file(tmp_path, monkeypatch):
 
 def test_progress_missing_file_and_redis_outage(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
-    missing = client.get(f"/uploads/{'ab' * 16}/progress", headers=AUTH)
+    missing = client.get(f"/uploads/{'ab' * 16}/progress", headers=auth_headers())
     assert missing.status_code == 404
 
     created = client.post(
         "/uploads",
         data={"offer_id": "oferta-1"},
         files=[("files", ("cv.pdf", b"%PDF-1.4\n", "application/pdf"))],
-        headers=AUTH,
+        headers=auth_headers(),
     )
     file_id = created.json()["accepted"][0]["file_id"]
 
@@ -160,7 +159,7 @@ def test_progress_missing_file_and_redis_outage(tmp_path, monkeypatch):
         raise redis.RedisError("down")
 
     monkeypatch.setattr(state_store, "read_progress", explode)
-    failed = client.get(f"/uploads/{file_id}/progress", headers=AUTH)
+    failed = client.get(f"/uploads/{file_id}/progress", headers=auth_headers())
     assert failed.status_code == 503
 
 
@@ -170,9 +169,9 @@ def test_offer_progress_counts_pending_files(tmp_path, monkeypatch):
         "/uploads",
         data={"offer_id": "oferta-1"},
         files=[("files", ("cv.pdf", b"%PDF-1.4\n", "application/pdf"))],
-        headers=AUTH,
+        headers=auth_headers(),
     )
-    progress = client.get("/uploads/progress", params={"offer_id": "oferta-1"}, headers=AUTH)
+    progress = client.get("/uploads/progress", params={"offer_id": "oferta-1"}, headers=auth_headers())
     body = progress.json()
     assert progress.status_code == 200
     assert body["total"] == 1

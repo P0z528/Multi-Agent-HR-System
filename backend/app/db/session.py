@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import database_url
@@ -21,6 +21,8 @@ def get_engine() -> Engine:
     if _engine is None or _engine_url != url:
         connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
         _engine = create_engine(url, pool_pre_ping=True, connect_args=connect_args)
+        if url.startswith("sqlite"):
+            _enable_sqlite_foreign_keys(_engine)
         _engine_url = url
         _session_factory = sessionmaker(
             bind=_engine,
@@ -42,6 +44,16 @@ def get_session_factory() -> sessionmaker[Session]:
             expire_on_commit=False,
         )
     return _session_factory
+
+
+def _enable_sqlite_foreign_keys(engine: Engine) -> None:
+    """Włącza klucze obce w SQLite używanym przez testy."""
+
+    @event.listens_for(engine, "connect")
+    def _set_pragma(dbapi_connection, _connection_record) -> None:
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
 
 
 def get_db() -> Generator[Session, None, None]:

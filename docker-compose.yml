@@ -79,6 +79,7 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change-me-in-local-env}
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
+      CV_REPOSITORY: ${CV_REPOSITORY:-sql}
     volumes:
       - uploads:/data/uploads
     ports:
@@ -121,6 +122,7 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change-me-in-local-env}
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
+      CV_REPOSITORY: ${CV_REPOSITORY:-sql}
     volumes:
       - uploads:/data/uploads
     networks:
@@ -129,6 +131,8 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      backend:
         condition: service_healthy
       ollama:
         condition: service_started

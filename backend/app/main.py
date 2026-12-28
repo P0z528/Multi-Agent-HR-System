@@ -1,13 +1,26 @@
-"""API asystenta rekrutacji. Endpointy ofert i auth dokładają pozostali członkowie zespołu."""
+"""API asystenta rekrutacji: logowanie, oferty i upload CV."""
+
+from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.auth import router as auth_router
+from app.api.offers import router as offers_router
 from app.api.uploads import router as uploads_router
 from app.config import cors_origins, ollama_base_url, ollama_model
+from app.db.bootstrap import prepare_database
 
-app = FastAPI(title="Asystent Rekrutacji API")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Przy starcie nakłada migracje i zakłada konto demo."""
+    prepare_database()
+    yield
+
+
+app = FastAPI(title="Asystent Rekrutacji API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins(),
@@ -15,6 +28,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(auth_router)
+app.include_router(offers_router)
 app.include_router(uploads_router)
 
 

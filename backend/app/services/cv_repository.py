@@ -1,9 +1,9 @@
 """Metadane CV i trwały status analizy.
 
-Adapter JSON jest przejściowy, do mergu modeli SQLAlchemy Osoby 1.
-Docelowy driver PostgreSQL to psycopg w wersji 3 (`psycopg[binary]`), nie psycopg2.
-Po wpięciu modeli: usunąć `index/*.json`, sprawdzać istnienie oferty (brak = 404)
-i trzymać status w PostgreSQL. Redis zostaje tylko przy bieżącym procencie.
+`JsonCvRepository` zostaje dla testów jednostkowych (`CV_REPOSITORY=json`).
+`SqlCvRepository` zapisuje tabelę `cv_documents` przez SQLAlchemy i sterownik
+psycopg w wersji 3. Brak oferty w `job_offers` kończy się `OfferNotFoundError`.
+Redis zostaje tylko przy bieżącym procencie postępu.
 """
 
 from __future__ import annotations
@@ -14,6 +14,12 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Protocol
 
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.db.session import get_session_factory
+from app.models.cv_document import CvDocument
+from app.models.offer import JobOffer
 from app.services.storage import upload_root
 
 OFFER_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -27,6 +33,13 @@ class RepositoryError(Exception):
     def __init__(self, message: str) -> None:
         self.message = message
         super().__init__(message)
+
+
+class OfferNotFoundError(RepositoryError):
+    """`offer_id` ma poprawny kształt, ale nie ma takiego wiersza w `job_offers`."""
+
+    def __init__(self) -> None:
+        super().__init__("Nie ma takiej oferty.")
 
 
 @dataclass
@@ -62,6 +75,9 @@ class CvRepository(Protocol):
 
     def delete(self, file_id: str) -> None:
         """Usuwa metadane. Plik binarny usuwa warstwa storage."""
+
+    def ensure_offer(self, offer_id: str) -> None:
+        """Sprawdza identyfikator oferty przed przyjęciem plików."""
 
 
 def validate_offer_id(offer_id: str) -> str:
@@ -113,45 +129,142 @@ class JsonCvRepository:
         if path.is_file():
             path.unlink()
 
+    def ensure_offer(self, offer_id: str) -> None:
+        validate_offer_id(offer_id)
+
 
 class SqlCvRepository:
-    """Szkic pod SQLAlchemy. Nie jest wybrany, dopóki Osoba 1 nie wstawi modeli.
+    """Trwały adapter tabeli `cv_documents`.
 
-    Oczekiwane kolumny: file_id, offer_id, original_name, content_type, size,
-    status, error_message. `offer_id` musi wskazywać istniejącą ofertę, inaczej 404.
-    URL bazy jest w DATABASE_URL i używa sterownika postgresql+psycopg.
+    Kolumny: file_id, offer_id, original_name, content_type, size, status,
+    error_message. `offer_id` musi wskazywać istniejącą ofertę.
+    Połączenie bierze się z DATABASE_URL i sterownika postgresql+psycopg.
     """
 
     def __init__(self, database_url: str | None = None) -> None:
         self.database_url = database_url or os.getenv("DATABASE_URL", "")
 
     def add(self, record: CvRecord) -> CvRecord:
-        return self._unavailable()
+        """Zapisuje nowe CV po sprawdzeniu, że oferta istnieje."""
+        self.ensure_offer(record.offer_id)
+        _require_status(record.status)
+        session = get_session_factory()()
+        try:
+            session.add(
+                CvDocument(
+                    file_id=record.file_id,
+                    offer_id=record.offer_id,
+                    original_name=record.original_name,
+                    content_type=record.content_type,
+                    size=record.size,
+                    status=record.status,
+                    error_message=record.error_message,
+                )
+            )
+            session.commit()
+        except SQLAlchemyError as exc:
+            session.rollback()
+            raise RepositoryError("Nie udało się zapisać CV w bazie.") from exc
+        finally:
+            session.close()
+        return record
 
     def get(self, file_id: str) -> CvRecord:
-        return self._unavailable()
+        """Zwraca rekord z PostgreSQL albo rzuca RepositoryError."""
+        _require_file_id(file_id)
+        session = get_session_factory()()
+        try:
+            document = session.get(CvDocument, file_id)
+        finally:
+            session.close()
+        if document is None:
+            raise RepositoryError("Nie ma takiego CV.")
+        return _record_from_document(document)
 
     def list_for_offer(self, offer_id: str) -> list[CvRecord]:
-        return self._unavailable()
+        """CV jednej oferty, od najstarszego wpisu."""
+        offer = validate_offer_id(offer_id)
+        session = get_session_factory()()
+        try:
+            documents = session.scalars(
+                select(CvDocument)
+                .where(CvDocument.offer_id == offer)
+                .order_by(CvDocument.created_at)
+            ).all()
+        finally:
+            session.close()
+        return [_record_from_document(document) for document in documents]
 
     def update_status(self, file_id: str, status: str, error_message: str | None) -> CvRecord:
-        return self._unavailable()
+        """Utrwala PENDING, PROCESSING, DONE albo FAILED w `cv_documents`."""
+        _require_status(status)
+        _require_file_id(file_id)
+        session = get_session_factory()()
+        try:
+            document = session.get(CvDocument, file_id)
+            if document is None:
+                raise RepositoryError("Nie ma takiego CV.")
+            document.status = status
+            document.error_message = error_message
+            session.commit()
+            session.refresh(document)
+            return _record_from_document(document)
+        except SQLAlchemyError as exc:
+            session.rollback()
+            raise RepositoryError("Nie udało się zapisać statusu CV.") from exc
+        finally:
+            session.close()
 
     def delete(self, file_id: str) -> None:
-        self._unavailable()
+        """Usuwa metadane CV. Brak wiersza nie jest błędem."""
+        if not FILE_ID_PATTERN.fullmatch(file_id or ""):
+            return
+        session = get_session_factory()()
+        try:
+            document = session.get(CvDocument, file_id)
+            if document is not None:
+                session.delete(document)
+                session.commit()
+        except SQLAlchemyError as exc:
+            session.rollback()
+            raise RepositoryError("Nie udało się usunąć CV z bazy.") from exc
+        finally:
+            session.close()
 
-    def _unavailable(self) -> CvRecord:
-        raise RepositoryError(
-            "Modele SQLAlchemy Osoby 1 nie są jeszcze wpięte. "
-            "Aktywny jest adapter JSON. Docelowy pakiet to psycopg[binary], nie psycopg2."
-        )
+    def ensure_offer(self, offer_id: str) -> None:
+        """Brak oferty w `job_offers` zgłasza OfferNotFoundError."""
+        validate_offer_id(offer_id)
+        session = get_session_factory()()
+        try:
+            offer = session.get(JobOffer, offer_id)
+        finally:
+            session.close()
+        if offer is None:
+            raise OfferNotFoundError()
 
 
 def get_repository() -> CvRepository:
-    """JSON do czasu CV_REPOSITORY=sql i modeli Osoby 1."""
+    """Wybiera adapter SQL przy CV_REPOSITORY=sql, w przeciwnym razie JSON."""
     if os.getenv("CV_REPOSITORY", "json") == "sql":
         return SqlCvRepository()
     return JsonCvRepository()
+
+
+def _record_from_document(document: CvDocument) -> CvRecord:
+    return CvRecord(
+        file_id=document.file_id,
+        offer_id=document.offer_id,
+        original_name=document.original_name,
+        content_type=document.content_type,
+        size=document.size,
+        status=document.status,
+        error_message=document.error_message,
+    )
+
+
+def _require_file_id(file_id: str) -> None:
+    if not FILE_ID_PATTERN.fullmatch(file_id or ""):
+        raise RepositoryError("Nie ma takiego CV.")
 
 
 def _require_status(status: str) -> None:

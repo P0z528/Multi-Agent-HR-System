@@ -11,7 +11,8 @@ def test_health_when_ollama_answers(monkeypatch):
 
     monkeypatch.setenv("OLLAMA_MODEL", "mistral")
     monkeypatch.setattr("app.main.httpx.get", lambda *args, **kwargs: Response())
-    body = TestClient(app).get("/health").json()
+    with TestClient(app) as client:
+        body = client.get("/health").json()
     assert body["ollama"] == "reachable"
     assert body["ollama_model"] == "mistral"
 
@@ -21,6 +22,7 @@ def test_health_when_ollama_is_down(monkeypatch):
         raise httpx.ConnectError("offline")
 
     monkeypatch.setattr("app.main.httpx.get", boom)
-    body = TestClient(app).get("/health").json()
+    with TestClient(app) as client:
+        body = client.get("/health").json()
     assert body["status"] == "ok"
     assert body["ollama"] == "unreachable"
